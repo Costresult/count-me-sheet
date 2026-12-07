@@ -295,7 +295,7 @@ export function candidateGroups(candidates: MatchCandidate[]): MatchCandidate[] 
  * a confident match but appending the unitless integer to it is, the number belongs to the
  * product name ("WHY CHIVAS 12 YRS") and is removed from the quantities.
  */
-export function matchProductWithNameNumber(
+function matchNameNumberOnce(
   index: ProductRow[],
   u: ParsedUtterance,
   aliases: AliasRecord[] = [],
@@ -336,4 +336,52 @@ export function matchProductWithNameNumber(
     return { match: withNumber, utterance: moved(`${u.productText} ${first.quantity}`) };
   }
   return { match: plain, utterance: u };
+}
+
+/**
+ * "karides 16/20, 3 kilo 900 gram" is heard as "karides 16 23 kilo 900 gram": the recognizer glued the
+ * name's second number (20) and the amount (3) into 23. When the matched product still has a round
+ * name number the sentence does not contain, and the first amount is that number plus a digit, the
+ * number belongs to the name and the digit is the amount.
+ */
+function splitGluedNameNumber(
+  index: ProductRow[],
+  result: { match: MatchResult; utterance: ParsedUtterance },
+  aliases: AliasRecord[],
+): { match: MatchResult; utterance: ParsedUtterance } {
+  const { match, utterance } = result;
+  const best = match.best;
+  const first = utterance.terms[0];
+  if (!best || !first || !Number.isInteger(first.quantity)) return result;
+  const spoken = tokenize(utterance.productText);
+  const missing = rowNameTokens(best.row).filter((t) => /^\d+$/.test(t) && !spoken.includes(t));
+  for (const m of missing) {
+    const n = Number(m);
+    if (n < 10 || n % 10 !== 0) continue;
+    const rest = first.quantity - n;
+    if (rest < 1 || rest > 9) continue;
+    const text = `${utterance.productText} ${m}`;
+    const again = matchProduct(index, text, aliases);
+    if (again.best?.row.groupKey !== best.row.groupKey) continue;
+    const terms = [{ ...first, quantity: rest }, ...utterance.terms.slice(1)];
+    return {
+      match: again,
+      utterance: {
+        ...utterance,
+        productText: text,
+        terms,
+        quantity: rest,
+        normalizedQuantity: rest,
+      },
+    };
+  }
+  return result;
+}
+
+export function matchProductWithNameNumber(
+  index: ProductRow[],
+  u: ParsedUtterance,
+  aliases: AliasRecord[] = [],
+): { match: MatchResult; utterance: ParsedUtterance } {
+  return splitGluedNameNumber(index, matchNameNumberOnce(index, u, aliases), aliases);
 }
